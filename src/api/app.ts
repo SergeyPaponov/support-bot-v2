@@ -1,3 +1,6 @@
+import { createAcquisition } from '../acquisition/index.js';
+import { settings, type Settings } from '../acquisition/config.js';
+import { transport, type Send } from '../acquisition/transport.js';
 import express, { type Response } from 'express';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -13,9 +16,12 @@ function fail(res: Response, status: number, code: string, message: string) {
   res.status(status).json({ request_id: context.getStore()?.request_id, error: { code, message } });
 }
 
-export function createApp(config: Config, log: Logger) {
+export function createApp(config: Config, log: Logger, sources?: Settings, send?: Send) {
   const app = express();
   const metrics = new Metrics();
+  const options = sources ?? (config.ACQUISITION_ENABLED === 'true' ? settings(process.env) : undefined);
+  const acquire = options && createAcquisition(options, log, send ?? transport(options.clients, log, false,
+    (source, ms, failed) => metrics.observeSource(source, ms, failed)));
   const expected = digest('Bearer ' + config.SERVER_API_KEY);
   let ready = false;
   app.disable('x-powered-by');
@@ -55,7 +61,7 @@ export function createApp(config: Config, log: Logger) {
   app.post('/api/analyze', (req, res, next) => {
     if (!req.is('application/json')) return fail(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Expected application/json.');
     next();
-  }, express.json({ limit: '32kb', inflate: false }), (req, res) => {
+  }, express.json({ limit: '32kb', inflate: false }), async (req, res) => {
     const parsed = input.safeParse(req.body);
     if (!parsed.success) {
       log('validation.error', 'Invalid transaction request', { status: 400 }, 'WARN');
@@ -65,6 +71,16 @@ export function createApp(config: Config, log: Logger) {
     ctx.transaction_id = parsed.data.transaction_id;
     log('validation.success', 'Request validated',
       config.LOG_BODY_MODE === 'validated' ? { body: parsed.data } : {});
+    if (acquire) {
+      const result = await acquire(parsed.data.transaction_id);
+      log('acquisition.end', 'Acquisition finished', {
+        outcome: result.outcome, coverage: result.coverage, duration_ms: performance.now() - ctx.start
+      });
+      if (result.outcome === 'not_found')
+        return fail(res, 404, 'TRANSACTION_NOT_FOUND', 'No transaction evidence was found.');
+      if (result.outcome === 'unavailable')
+        return fail(res, 502, 'ACQUISITION_FAILED', 'The transaction search could not be completed.');
+    }
     fail(res, 501, 'ANALYSIS_NOT_IMPLEMENTED', 'Transaction analysis is not implemented yet.');
   });
 

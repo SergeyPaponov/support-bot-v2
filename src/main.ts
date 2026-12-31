@@ -37,7 +37,7 @@ function start() {
 try {
   start();
 } catch (error) {
-  const message = error instanceof Error && error.message.startsWith('Invalid configuration:')
+  const message = error instanceof Error && /^Invalid (acquisition )?configuration:/.test(error.message)
     ? error.message : 'Startup failed';
   console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'ERROR', event: 'service.error', message }));
   process.exitCode = 1;

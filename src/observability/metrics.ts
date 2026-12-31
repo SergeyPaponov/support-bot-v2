@@ -10,6 +10,16 @@ export class Metrics {
     this.count++;
   }
 
+  private readonly sources = new Map<string, {seconds:number, count:number, errors:number}>();
+
+  observeSource(source: string, ms: number, failed: boolean) {
+    const entry = this.sources.get(source) ?? {seconds:0, count:0, errors:0};
+    entry.seconds += ms / 1000;
+    entry.count++;
+    if (failed) entry.errors++;
+    this.sources.set(source, entry);
+  }
+
   render() {
     const prefix = 'support_bot_http_request_duration_seconds';
     return [
@@ -18,6 +28,11 @@ export class Metrics {
       '# TYPE ' + prefix + ' summary',
       prefix + '_count ' + this.count,
       prefix + '_sum ' + this.seconds,
+      ...Array.from(this.sources, ([source, entry]) => [
+        `support_bot_source_requests_total{source="${source}"} ${entry.count}`,
+        `support_bot_source_errors_total{source="${source}"} ${entry.errors}`,
+        `support_bot_source_duration_seconds_total{source="${source}"} ${entry.seconds}`
+      ]).flat(),
       ''
     ].join('\n');
   }

@@ -46,3 +46,39 @@ npm start
 - Публичные GET /healthz и GET /readyz отражают состояние HTTP-процесса WP1. При завершении readiness сбрасывается. SIGINT и SIGTERM запускают остановку с ожиданием до 10 секунд.
 - Защищённый GET /metrics возвращает счётчики HTTP и суммарное время запросов в формате Prometheus.
 - Защищённый POST /api/analyze принимает только JSON вида `{"transaction_id":"tx-001"}` до 32 КиБ. Идентификатор содержит 1–128 символов ASCII из A–Z, a–z, 0–9 и _ . : -. Валидный запрос получает 501 ANALYSIS_NOT_IMPLEMENTED. Интеграции и анализ в WP1 отсутствуют.
+
+## WP2 — Acquisition
+
+Сбор выключен по умолчанию. В режиме WP1 запросы по-прежнему получают 501.
+При `ACQUISITION_ENABLED=true` сервер проверяет настройки на старте. Для WP2
+используйте только разрешённые синтетические источники. Запуск тестов требует
+OpenSSL для создания временного сертификата loopback. Реальные учётные данные
+и подключение к корпоративным сервисам для тестов не нужны.
+
+| Настройка | Назначение |
+|---|---|
+| SPLUNK_EXPORT_URL, SPLUNK_INDICES, SPLUNK_TOKEN | HTTPS Search Export, список индексов через запятую, секрет |
+| SPLUNK_FIELDS | Поля корреляции через запятую, см. src/acquisition/config.ts |
+| DETAILS_MODE | error-details по умолчанию или full-details |
+| APIC_PLATFORM_URL | HTTPS origin для /api/token и Analytics |
+| APIC_ORG, APIC_CATALOG, APIC_ANALYTICS_SERVICE | Область поиска |
+| APIC_TRANSACTION_FIELD | global_transaction_id по умолчанию или transaction_id |
+| APIC_TOKEN_USERNAME, APIC_TOKEN_PASSWORD, APIC_TOKEN_REALM, APIC_TOKEN_CLIENT_ID, APIC_TOKEN_CLIENT_SECRET | Параметры password grant через защищённую конфигурацию |
+| APIC_SPEC_URL_TEMPLATE | HTTPS-шаблон с {org}, {catalog} и окончанием /{apiId}/document либо с {org}, {draft-api-name}, {draft-api-version} |
+| ACQUISITION_BYTES, ACQUISITION_MS | Бюджет обработки ответов 32 MiB и 120000 мс. Проверяется между строками и запросами. Текущий сетевой вызов ограничен собственным таймаутом. |
+
+Для каждого клиента задавайте пару суффиксов `_TIMEOUT_MS` и `_MAX_RESPONSE_BYTES`.
+Стандартные значения по префиксам — SPLUNK 60000/16777216, APIC_TOKEN
+15000/65536, APIC_ANALYTICS 30000/8388608, APIC_MANAGEMENT 30000/8388608.
+Доверенные CA настраиваются через NODE_EXTRA_CA_CERTS при запуске Node.
+Для прокси используются стандартные переменные HTTPS_PROXY и NO_PROXY.
+Перенаправления запрещены. Отключение проверки сертификата доступно только
+программно в изолированном тесте для конкретного клиента на loopback.
+
+Экспорт Splunk запрашивает единое окно в 14 дней. Обрыв потока сохраняет
+полученные целые строки. Analytics и список опубликованных API читаются
+страницами. Неоднозначные идентификаторы исключают выбор спецификации.
+Внутренний результат содержит исходные события, статус покрытия, предупреждения
+и доступную спецификацию. При пустом завершённом поиске REST возвращает 404,
+при неудачном поиске без данных — 502. При наличии событий сохраняется 501
+до подключения анализа WP3. Сырые события клиенту не возвращаются.
