@@ -32,3 +32,9 @@ No unresolved item is permission to change scope. Owner approval is required for
 - R-09 (WP2). Adapt the shared token manager from V1 `src/apic-auth.ts` to reuse its cache and single-flight refresh logic. Verify password grant, expiry, short TTL, concurrent refresh and a single retry after 401 for both Analytics and Management.
 - R-06 (WP2). Remove the legacy SPL head limit to avoid losing relevant events. Use supported pagination and completion signals. Bound time, memory and bytes, preserve usable evidence, distinguish unavailable from incomplete results and report confirmed gaps. A count mismatch alone must not abort analysis.
 - R-18 (WP5). Enforce the configured limit on the entire Vertex HTTP response body at the transport layer, including the JSON envelope. Default to 2,097,152 bytes and 60,000 ms with no retry. Omit V1's extra allowance for JSON escaping so the transport bound remains effective.
+
+## 2026-12-31 — WP4 evidence fidelity
+
+- Preserve relevant diagnostic messages, field names, values, bodies, local findings and selected contract details under R-10, R-13 and R-17. Replacing evidence with a fixed vocabulary discarded information necessary for diagnosis.
+- Apply credential protection inside the single outbound boundary. The owner will specify additional classified fields separately. No default banking field list has been approved.
+- Ask the owner before adding restrictions beyond the documented requirements. A proposed restriction must not silently become project policy.

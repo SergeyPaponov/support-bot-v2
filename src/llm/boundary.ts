@@ -1,168 +1,171 @@
+import { createRequire } from 'node:module';
 import { z } from 'zod';
 import { object } from '../acquisition/events.js';
 import type { Logger } from '../observability/log.js';
 import { instructions, type LlmContext } from './context.js';
 
-// Only finite technical categories and generated references cross this boundary.
-// Free text, field names, URLs and original identifiers remain request-local.
-const signals = ['timeout','connection_refused','missing_field','invalid_format','soap_fault'] as const;
-type Signal = typeof signals[number];
-const coverage = z.enum(['complete','incomplete','unavailable','skipped']);
-const eventId = z.string().regex(/^[SA][1-9]\d{0,8}$/);
-const evidence = z.object({
-  observations: z.array(z.object({
-    id:eventId, stage:z.enum(['API Connect','ACE','Backend','Unclassified']),
-    code:z.string().regex(/^[1-5]\d\d$/).optional(), failure:z.boolean(),
-    signals:z.array(z.enum(signals)), omitted:z.boolean()
-  }).strict()),
-  coverage:z.object({splunk:coverage,analytics:coverage,management:coverage}).strict(),
-  uncertainty:z.object({
-    conflicts:z.boolean(), missingStages:z.array(z.enum(['API Connect','ACE','Backend'])),
-    orderUnconfirmed:z.boolean(), correlationUnconfirmed:z.boolean(),
-    additionalWarnings:z.number().int().nonnegative()
-  }).strict(),
-  contract:z.object({
-    status:z.enum(['VALID','INVALID','INSUFFICIENT_INFORMATION','NOT_APPLICABLE']),
-    evidence:z.array(z.union([eventId,z.literal('M1')])),
-    finding:z.enum(['missing_property','type','length','bounds','enum','unconfirmed','none']),
-    method:z.enum(['get','post','put','patch','delete','options','head','trace']).optional(),
-    bodyType:z.enum(['object','array','string','number','integer','boolean','null']).optional(),
-    requiredCount:z.number().int().nonnegative().optional(),
-    responseCodes:z.array(z.string().regex(/^(?:[1-5](?:\d\d|XX)|default)$/))
-  }).strict()
-}).strict();
-
-const technical = /^(?:error_message|message|reason|error|errors|fault|faultstring|detail|details|body|request_body|response_body|payload|envelope)$/i;
-const credential = /(?:authorization|cookie|password|secret|token|api[-_]?key|private[-_]?key)/i;
-function summarize(details: unknown[]) {
-  const facts = new Set<Signal>();
-  let omitted = false;
-
-  function visit(value: unknown, depth: number) {
-    if (value == null) return;
-    if (depth > 32) { omitted = true; return; }
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item,depth+1);
-    } else if (object(value)) {
-      for (const [key,child] of Object.entries(value)) {
-        if (credential.test(key) || !technical.test(key)) omitted = true;
-        else visit(child,depth+1);
-      }
-    } else if (typeof value === 'string') {
-      const text = value.trim();
-      if (!text) return;
-      if (text.startsWith('{') || text.startsWith('[')) {
-        try { visit(JSON.parse(text),depth+1); }
-        catch { omitted = true; }
-        return;
-      }
-      if (text.startsWith('<')) {
-        // Recognize a small, attribute-free XML subset. Never resolve entities.
-        // Discard all extracted facts on malformed or unsupported markup.
-        const tags:string[] = [];
-        const leaves:string[] = [];
-        let roots = 0;
-        for (const part of text.split(/(<[^>]*>)/)) {
-          if (!part.trim()) continue;
-          if (!part.startsWith('<')) {
-            if (!tags.length || /[<&>]/.test(part)) { omitted = true; return; }
-            if (tags.every(tag => technical.test(tag.split(':').at(-1)!))) leaves.push(part);
-            else omitted = true;
-            continue;
-          }
-          const match = /^<(\/?)([A-Za-z_][\w.:-]*)>$/.exec(part);
-          if (!match) { omitted = true; return; }
-          if (match[1]) {
-            if (tags.pop() !== match[2]) { omitted = true; return; }
-          } else {
-            if (!tags.length) roots++;
-            if (tags.length >= 32) { omitted = true; return; }
-            tags.push(match[2]!);
-            if (!technical.test(match[2]!.split(':').at(-1)!)) omitted = true;
-          }
-        }
-        if (roots !== 1 || tags.length) { omitted = true; return; }
-        if (/<(?:\w+:)?Fault>/.test(text)) facts.add('soap_fault');
-        for (const leaf of leaves) visit(leaf,depth+1);
-        return;
-      }
-      if (/\b(?:basic|bearer)\s+[a-z0-9._~+/-]{8,}|(?:password|token|secret|api[-_]?key)\s*[:=]/i.test(text)) {
-        omitted = true;
-        return;
-      }
-      // Match diagnostic phrases, never copy substrings into the attachment.
-      if (/\b(timeout|timed out|ETIMEDOUT)\b/i.test(text)) facts.add('timeout');
-      else if (/\b(connection refused|ECONNREFUSED)\b/i.test(text)) facts.add('connection_refused');
-      else if (/\bmissing (?:required )?(?:field|header|property)\b/i.test(text)) facts.add('missing_field');
-      else if (/\binvalid (?:format|json|xml)\b/i.test(text)) facts.add('invalid_format');
-      else omitted = true;
-    } else omitted = true;
-  }
-  for (const item of details) visit(item,0);
-  return {signals:[...facts],omitted};
-}
-
-function minimize(ctx:LlmContext) {
-  const {operation,schema,status,reason} = ctx.contract;
-  const finding = status === 'INSUFFICIENT_INFORMATION' ? 'unconfirmed' :
-    status !== 'INVALID' ? 'none' :
-    reason.includes('missing') ? 'missing_property' : reason.includes('type') ? 'type' :
-    reason.includes('length') ? 'length' : reason.includes('Numeric') ? 'bounds' :
-    reason.includes('enumeration') ? 'enum' : 'unconfirmed';
-  return {
-    observations:ctx.observations.map(({id,stage,code,failure,details}) =>
-      ({id,stage,code,failure,...summarize(details)})),
-    coverage:ctx.coverage,
-    uncertainty:{
-      conflicts:ctx.conflicts.length > 0,
-      missingStages:['API Connect','ACE','Backend'].filter(stage => !ctx.observations.some(o => o.stage === stage)),
-      orderUnconfirmed:ctx.warnings.some(w => w.includes('timestamps')),
-      correlationUnconfirmed:ctx.warnings.some(w => w.includes('correlation')),
-      additionalWarnings:ctx.warnings.length
-    },
-    contract:{
-      status, finding, evidence:ctx.contract.evidence, method:operation?.method,
-      bodyType:schema?.type, requiredCount:Array.isArray(schema?.required) ? schema.required.length : undefined,
-      responseCodes:object(operation?.responses)
-        ? Object.keys(operation.responses).filter(code => /^(?:[1-5](?:\d\d|XX)|default)$/.test(code)) : []
-    }
-  };
-}
-
 declare const safe: unique symbol;
-// The immutable serialized string is the only body type for the future connector.
 export type SafeLlmPayload = string & {readonly [safe]:true};
 export type Preparation = {ok:true; body:SafeLlmPayload} |
   {ok:false; reason:'unsafe_content'|'request_too_large'};
 
+const removed = '[REDACTED]';
+const omitted = '[OMITTED]';
+const credential = /^(?:authorization|xauthtoken|xaccesstoken|sessionid|apikey|authorizationheader|proxyauthorization|cookie|setcookie|password|passwd|pwd|(?:access|refresh|id|auth|session)?token|(?:x|server|llm)?apikey|clientsecret|secret|privatekey|credential[s]?)$/i;
+const normalizeKey = (key:string) => key.split(':').at(-1)!.replace(/[-_.\s]/g,'').toLowerCase();
+const auth = /\b(Bearer|Basic)\s+(?!in(?:\s|$))([a-z0-9._~+/-]+=*)/gi;
+const assignment = /(\b(?:password|passwd|pwd|(?:access|refresh|id|auth)?[-_]?token|(?:x[-_]?)?api[-_]?key|client[-_]?secret|secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&"'<>]+)/gi;
+const header = /(\b(?:authorization|proxy-authorization|cookie|set-cookie)["']?\s*[:=]\s*)[^\r\n]+/gi;
+const privateKey = /-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?-----END [\w ]*PRIVATE KEY-----/g;
+
+function protectText(text:string, secrets:readonly string[]) {
+  let result = text;
+  for (const secret of secrets) {
+    if (secret && (secret.length >= 8 || result === secret)) result = result.replaceAll(secret,removed);
+  }
+  return result.replace(privateKey,removed).replace(header,'$1'+removed)
+    .replace(auth,'$1 '+removed).replace(assignment,'$1'+removed)
+    .replace(/(https?:\/\/)[^/\s@]+@/gi,'$1'+removed+'@');
+}
+
+// saxes 6 ships unconstrained generic declarations incompatible with TS 5.9.
+// Describe the CommonJS surface used here instead of skipping library checks.
+interface XmlReader {
+  on(event:'opentag', handle:(tag:{name:string;attributes:Record<string,string>})=>void):void;
+  on(event:'doctype'|'text'|'cdata'|'closetag', handle:(value:string)=>void):void;
+  write(text:string):XmlReader;
+  close():void;
+}
+const { SaxesParser } = createRequire(import.meta.url)('saxes') as {SaxesParser:new()=>XmlReader};
+
+type Element = {tag:string; attributes:Record<string,string>; content:unknown[]};
+
+// Represent XML as ordered data. No DTD, entity fetching or execution.
+function parseXml(text:string, sensitive:(key:string)=>boolean) {
+  const parser = new SaxesParser();
+  const stack: Element[] = [];
+  let root: Element | undefined;
+  parser.on('doctype',()=>{ throw new Error('Unsupported DTD'); });
+  parser.on('opentag',tag=>{
+    const node:Element = {tag:tag.name,attributes:tag.attributes,content:[]};
+    if (!stack.length) root = node;
+    stack.push(node);
+  });
+  function append(value:string) {
+    if (value.trim()) stack.at(-1)?.content.push(value);
+  }
+  parser.on('text',append);
+  parser.on('cdata',append);
+  parser.on('closetag',()=>{
+    const node = stack.pop()!;
+    if (sensitive(node.tag)) {
+      node.attributes = {};
+      node.content = [removed];
+    }
+    stack.at(-1)?.content.push(node);
+  });
+  parser.write(text).close();
+  return root;
+}
+
+function prepareEvidence(ctx:LlmContext, secrets:readonly string[], fields:readonly string[]) {
+  const classified = new Set(fields.map(normalizeKey));
+  const sensitive = (key:string) => credential.test(normalizeKey(key)) || classified.has(normalizeKey(key));
+  let omissions = 0;
+  function gap() { omissions++; return omitted; }
+  function visit(value:unknown, schema = false, properties = false):unknown {
+    if (value == null || typeof value === 'boolean' || typeof value === 'number') return value;
+    if (Array.isArray(value)) return value.map(item=>visit(item,schema));
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (secrets.some(s => s && value === s)) return removed;
+      if (!schema && (text.startsWith('{') || /^\[\s*(?:[{"\d\[\]-]|true|false|null)/.test(text))) {
+        try { return visit(JSON.parse(text)); } catch { return gap(); }
+      }
+      if (!schema && text.startsWith('<')) {
+        try { return visit(parseXml(text,sensitive)); } catch { return gap(); }
+      }
+      if (/[\u0000-\u0008\u000e-\u001f]/.test(text)) return gap();
+      return protectText(value,secrets);
+    }
+    if (!object(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null))
+      return gap();
+    const copy = Object.create(null) as Record<string,unknown>;
+    const headerPair = !schema && typeof value.name === 'string' && sensitive(value.name);
+    const protectedParameter = schema && typeof value.name === 'string' && sensitive(value.name);
+    for (const [key,child] of Object.entries(value)) {
+      const name = protectText(key,secrets);
+      if (Object.hasOwn(copy,name)) { gap(); continue; }
+      const example = schema && ['example','examples','default','enum'].includes(key) && !properties;
+      if ((!properties && sensitive(key)) || (headerPair && key === 'value') ||
+          (protectedParameter && ['example','examples','default','enum'].includes(key))) copy[name] = removed;
+      else if (properties && sensitive(key) && object(child)) {
+        copy[name] = {type:visit(child.type,true)};
+      } else if (protectedParameter && key === 'schema' && object(child)) {
+        copy[name] = {type:visit(child.type,true)};
+      } else copy[name] = visit(child,schema && !example,schema && key === 'properties');
+    }
+    return copy;
+  }
+  const observations = ctx.observations.map(({id,stage,code,failure,details})=>{
+    const before = omissions;
+    const cleaned = visit(details);
+    return {id,stage,code,failure,details:cleaned,omitted:omissions>before};
+  });
+  const {specification,...contract} = ctx.contract;
+  const attachment = JSON.stringify({
+    observations, coverage:ctx.coverage, conflicts:visit(ctx.conflicts), warnings:visit(ctx.warnings),
+    contract:{...contract,reason:visit(contract.reason),specification:visit(specification,true)}, omissions
+  });
+  return {attachment,omissions};
+}
+
+const ref = z.string().regex(/^[SA][1-9]\d*$/);
+const coverage = z.enum(['complete','incomplete','unavailable','skipped']);
+const evidence = z.object({
+  observations:z.array(z.object({
+    id:ref, stage:z.enum(['API Connect','ACE','Backend','Unclassified']),
+    code:z.string().regex(/^[1-5]\d\d$/).optional(),failure:z.boolean(),omitted:z.boolean(),details:z.unknown()
+  }).strict()),
+  coverage:z.object({splunk:coverage,analytics:coverage,management:coverage}).strict(),
+  warnings:z.array(z.string()),conflicts:z.array(z.string()),omissions:z.number().int().nonnegative(),
+  contract:z.object({
+    status:z.enum(['VALID','INVALID','INSUFFICIENT_INFORMATION','NOT_APPLICABLE']),
+    evidence:z.array(z.union([ref,z.literal('M1')])),reason:z.string(),specification:z.unknown()
+  }).strict()
+}).strict();
+
 export function preparePayload(ctx:LlmContext, maxBytes:number, log:Logger,
-                               knownSecrets:readonly string[] = []):Preparation {
+                               knownSecrets:readonly string[] = [], classifiedFields:readonly string[] = []):Preparation {
   const start = performance.now();
   function reject(reason:'unsafe_content'|'request_too_large'):Preparation {
     log('outbound.boundary.rejected','Local report retained',{reason,duration_ms:performance.now()-start},'WARN');
     return {ok:false,reason};
   }
   try {
-    const attachment = JSON.stringify(minimize(ctx));
+    const {attachment,omissions} = prepareEvidence(ctx,knownSecrets,classifiedFields);
     const data = Buffer.from(attachment,'utf8').toString('base64');
     const body = JSON.stringify({text:ctx.instructions,files:[{mimeType:'text/plain',data}]});
     const bytes = Buffer.byteLength(body);
     if (!Number.isSafeInteger(maxBytes) || bytes > maxBytes) return reject('request_too_large');
-
-    // Verify the actual serialized attachment and envelope together, without
-    // re-sanitizing, reserializing or exposing the original context to a client.
     const wire = z.object({
       text:z.literal(instructions),
       files:z.tuple([z.object({mimeType:z.literal('text/plain'),data:z.literal(data)}).strict()])
     }).strict().parse(JSON.parse(body));
     const decoded = Buffer.from(wire.files[0].data,'base64').toString('utf8');
-    if (decoded !== attachment ||
-        knownSecrets.some(s => s.length >= 8 && (body.includes(s) || decoded.includes(s))))
-      return reject('unsafe_content');
-    const checked = evidence.safeParse(JSON.parse(decoded));
+    if (decoded !== attachment || knownSecrets.some(s => s.length >= 8 &&
+        (body.includes(s) || decoded.includes(JSON.stringify(s).slice(1,-1))))) return reject('unsafe_content');
+    const checked = evidence.safeParse(JSON.parse(decoded, (key, value) => {
+      // Inspect semantic strings after JSON unescaping. Never repair a failed payload.
+      for (const text of [key,value]) {
+        if (typeof text !== 'string') continue;
+        if (/-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:Bearer|Basic)\s+[a-z0-9._~+/-]{8,}/i.test(text))
+          throw new Error('Unresolved credential');
+      }
+      return value;
+    }));
     if (!checked.success) return reject('unsafe_content');
-    const omitted = checked.data.observations.filter(o => o.omitted).length;
-    log('outbound.boundary.completed','Prepared local payload',{bytes,omitted,duration_ms:performance.now()-start});
+    log('outbound.boundary.completed','Prepared local payload',{bytes,omissions,duration_ms:performance.now()-start});
     return {ok:true,body:body as SafeLlmPayload};
   } catch {
     return reject('unsafe_content');

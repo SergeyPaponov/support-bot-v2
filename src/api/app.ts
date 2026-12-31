@@ -96,11 +96,15 @@ export function createApp(config: Config, log: Logger, sources?: Settings, send?
       const response = localReport(analysis);
       if (config.LLM_DRY_RUN === 'true' && options) {
         // Synthetic WP4 exercise only. No outbound client or request is created.
-        const llmContext = buildLlmContext(result, analysis);
-        log('llm.context.prepared', 'Built local context', {count: llmContext.observations.length});
-        preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
-          config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET
-        ]);
+        try {
+          const llmContext = buildLlmContext(result, analysis);
+          log('llm.context.prepared', 'Built local context', {count: llmContext.observations.length});
+          preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
+            config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET
+          ]);
+        } catch {
+          log('llm.context.error', 'Local report retained', {reason:'context_preparation_failed'}, 'WARN');
+        }
       }
       log('analysis.end', 'Local report generated', {
         duration_ms: performance.now() - started, outcome: response.status, mode: response.report_mode,
