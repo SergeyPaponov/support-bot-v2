@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  LLM_DRY_RUN: z.enum(['true','false']).default('false'),
+  LLM_MAX_REQUEST_BYTES: z.coerce.number().int().positive().max(67108864).default(4194304),
   ACQUISITION_ENABLED: z.enum(['true','false']).default('false'),
   HOST: z.string().trim().min(1).default('127.0.0.1'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
@@ -10,6 +12,8 @@ const schema = z.object({
   LOG_BODY_MODE: z.enum(['none', 'validated']).default('none'),
   NODE_TLS_REJECT_UNAUTHORIZED: z.literal('1').optional()
 }).superRefine((config, ctx) => {
+  if (config.LLM_DRY_RUN === 'true' && config.NODE_ENV !== 'test')
+    ctx.addIssue({ code: 'custom', path: ['LLM_DRY_RUN'], message: 'Dry run requires test mode' });
   if (config.NODE_ENV === 'production' && config.LOG_FORMAT !== 'json')
     ctx.addIssue({ code: 'custom', path: ['LOG_FORMAT'], message: 'Production requires JSON' });
 });

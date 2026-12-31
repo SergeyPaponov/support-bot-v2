@@ -1,3 +1,5 @@
+import { buildLlmContext } from '../llm/context.js';
+import { preparePayload } from '../llm/boundary.js';
 import { analyzeTransaction, localReport } from '../analysis/index.js';
 import { createAcquisition } from '../acquisition/index.js';
 import { settings, type Settings } from '../acquisition/config.js';
@@ -92,6 +94,14 @@ export function createApp(config: Config, log: Logger, sources?: Settings, send?
         status: analysis.contract.status, reason: analysis.contract.reason
       });
       const response = localReport(analysis);
+      if (config.LLM_DRY_RUN === 'true' && options) {
+        // Synthetic WP4 exercise only. No outbound client or request is created.
+        const llmContext = buildLlmContext(result, analysis);
+        log('llm.context.prepared', 'Built local context', {count: llmContext.observations.length});
+        preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
+          config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET
+        ]);
+      }
       log('analysis.end', 'Local report generated', {
         duration_ms: performance.now() - started, outcome: response.status, mode: response.report_mode,
         fallback_reason: response.llm.status

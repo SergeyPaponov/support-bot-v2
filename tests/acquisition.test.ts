@@ -193,3 +193,37 @@ test('an incomplete Analytics page retains its evidence after a later failure',a
   assert.equal(result.coverage.analytics,'incomplete');
   assert.equal(result.outcome,'found');
 });
+
+test('WP4 dry run preserves REST fallback on both success and boundary rejection', async t => {
+  const key = randomUUID();
+  const marker = randomUUID();
+  for (const [bytes,expected] of [['1','rejected'],['4096','completed']]) {
+    const calls:string[] = [];
+    const lines:string[] = [];
+    const config = readConfig({SERVER_API_KEY:key,NODE_ENV:'test',LLM_DRY_RUN:'true',LLM_MAX_REQUEST_BYTES:bytes});
+    const {app} = createApp(config,(...args)=>lines.push(JSON.stringify(args)),c,async(source,url)=>{
+      calls.push(source);
+      if (source === 'splunk') return line({...row,_raw:marker});
+      if (source === 'token') return grant;
+      return url.pathname.endsWith('document') ? spec : list;
+    });
+    const server = app.listen(0,'127.0.0.1');
+    t.after(()=>{server.close()});
+    await once(server,'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const response:Response = await fetch('http://127.0.0.1:'+address.port+'/api/analyze',{
+      method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+      body:JSON.stringify({transaction_id:'tx'})
+    });
+    assert.equal(response.status,200);
+    const data = await response.json();
+    assert.equal(data.report_mode,'local_fallback');
+    assert.equal(data.llm.status,'disabled');
+    assert.match(data.report,/API Connect status 400/);
+    assert.deepEqual(calls,['splunk','token','management','management']);
+    assert.equal(lines.filter(l=>l.includes('outbound.boundary.'+expected)).length,1);
+    for (const value of [marker,key,'text/plain',c.APIC_TOKEN_PASSWORD])
+      assert.ok(!JSON.stringify([data,lines]).includes(value));
+  }
+});
