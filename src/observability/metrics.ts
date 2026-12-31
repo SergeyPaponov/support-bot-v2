@@ -20,9 +20,24 @@ export class Metrics {
     this.sources.set(source, entry);
   }
 
+  private readonly llm = new Map<string,number>();
+  private fallbacks = 0;
+  private rejected = 0;
+
+  observeLlm(outcome:string, durationMs:number, rejected:boolean) {
+    this.llm.set(outcome,(this.llm.get(outcome) ?? 0)+1);
+    if (outcome !== 'success') this.fallbacks++;
+    if (rejected) this.rejected++;
+    if (outcome !== 'disabled' && !rejected && outcome !== 'context_preparation_failed')
+      this.observeSource('vertex',durationMs,outcome !== 'success');
+  }
+
   render() {
     const prefix = 'support_bot_http_request_duration_seconds';
     return [
+      ...Array.from(this.llm, ([outcome,count]) => `support_bot_llm_outcomes_total{outcome="${outcome}"} ${count}`),
+      'support_bot_llm_fallbacks_total ' + this.fallbacks,
+      'support_bot_boundary_rejections_total ' + this.rejected,
       '# TYPE support_bot_http_requests_total counter',
       ...Array.from(this.requests, ([labels, count]) => 'support_bot_http_requests_total{' + labels + '} ' + count),
       '# TYPE ' + prefix + ' summary',

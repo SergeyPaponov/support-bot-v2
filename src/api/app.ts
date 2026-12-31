@@ -1,6 +1,7 @@
+import { vertexClient, type VertexSend } from '../llm/vertex.js';
 import { buildLlmContext } from '../llm/context.js';
 import { preparePayload } from '../llm/boundary.js';
-import { analyzeTransaction, localReport } from '../analysis/index.js';
+import { analyzeTransaction, localReport, type FallbackReason } from '../analysis/index.js';
 import { createAcquisition } from '../acquisition/index.js';
 import { settings, type Settings } from '../acquisition/config.js';
 import { transport, type Send } from '../acquisition/transport.js';
@@ -19,8 +20,9 @@ function fail(res: Response, status: number, code: string, message: string) {
   res.status(status).json({ request_id: context.getStore()?.request_id, error: { code, message } });
 }
 
-export function createApp(config: Config, log: Logger, sources?: Settings, send?: Send) {
+export function createApp(config: Config, log: Logger, sources?: Settings, send?: Send, vertexSend?: VertexSend) {
   const app = express();
+  const vertex = vertexClient(config,log,vertexSend);
   const metrics = new Metrics();
   const options = sources ?? settings(process.env);
   const acquire = createAcquisition(options, log, send ?? transport(options.clients, log, false,
@@ -92,22 +94,44 @@ export function createApp(config: Config, log: Logger, sources?: Settings, send?
     log('contract.result', 'Checked request body', {
       status: analysis.contract.status, reason: analysis.contract.reason
     });
-    const response = localReport(analysis);
-    if (config.LLM_DRY_RUN === 'true') {
-      // Synthetic WP4 exercise only. No outbound client or request is created.
+    let reason:FallbackReason = 'disabled';
+    let report:string | undefined;
+    let rejected = false;
+    let duration = 0;
+    if (vertex || config.LLM_DRY_RUN === 'true') {
       try {
         const llmContext = buildLlmContext(result, analysis);
         log('llm.context.prepared', 'Built local context', {count: llmContext.observations.length});
-        preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
-          config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET
-        ], config.LLM_MASK_FIELDS);
+        const payload = preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
+          config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET,
+          ...(config.LLM_API_KEY ? [config.LLM_API_KEY] : [])
+        ], config.LLM_MASK_FIELDS, config.LLM_MAX_RESPONSE_BYTES);
+        rejected = !payload.ok;
+        if (vertex) {
+          if (!payload.ok) reason = payload.reason;
+          else {
+            const requestStart = performance.now();
+            const reply = await vertex(payload.body);
+            duration = performance.now() - requestStart;
+            if (reply.ok) report = reply.report;
+            else reason = reply.reason;
+          }
+        }
       } catch {
+        reason = 'context_preparation_failed';
         log('llm.context.error', 'Local report retained', {reason:'context_preparation_failed'}, 'WARN');
       }
     }
-    log('analysis.end', 'Local report generated', {
+    const response = report === undefined ? localReport(analysis,reason) : {
+      report, report_mode:'llm', llm:{status:'success'},
+      status:analysis.warnings.length ? 'partial' : 'complete',
+      evidence:analysis.evidence, warnings:analysis.warnings
+    };
+    metrics.observeLlm(response.llm.status,duration,rejected);
+    if (report === undefined) log('llm.fallback','Using local report',{reason});
+    log('analysis.end', 'Report generated', {
       duration_ms: performance.now() - started, outcome: response.status, mode: response.report_mode,
-      fallback_reason: response.llm.status
+      fallback_reason: report === undefined ? reason : undefined
     });
     res.json({request_id: ctx.request_id, transaction_id: ctx.transaction_id, ...response});
   });

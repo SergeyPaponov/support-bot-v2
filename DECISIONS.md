@@ -44,3 +44,9 @@ No unresolved item is permission to change scope. Owner approval is required for
 - Always initialize acquisition. Fail startup on missing source settings so a healthy process cannot silently serve the former disabled route.
 - Validate original request bodies with Ajv and dialect-specific adaptation. Keep confirmed violations when independent checks are inconclusive. External references remain offline.
 - Apply length-preserving middle masking only at the outbound boundary to fields configured in LLM_MASK_FIELDS. The owner selected an empty default. Keep credential removal unconditional.
+
+## WP5 — Vertex response (R-14–R-18)
+
+Owner confirmed the V1 connector envelope with success=true and a nonblank
+response string. Preserve the string unchanged in the existing HTTP 200 JSON
+report wrapper. Keep local findings and identify degraded reports explicitly.

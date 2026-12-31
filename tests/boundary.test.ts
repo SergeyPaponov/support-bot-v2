@@ -205,3 +205,56 @@ test('middle masking is opt-in, Unicode-aware and never overrides credential rem
   assert.equal(details.response_body.content[0].content[0],'12******86');
   assert.deepEqual(input,before);
 });
+
+test('Vertex sends the verified body unchanged once with literal authorization and no credential logging',async()=>{
+  const {vertexClient} = await import('../src/llm/vertex.js');
+  const env = {SERVER_API_KEY:randomUUID(), LLM_URL:'https://synthetic.invalid/connector',LLM_API_KEY:marker};
+  const config = readConfig(env);
+  assert.equal(config.LLM_MAX_RESPONSE_BYTES,2097152);
+  assert.equal(config.LLM_TIMEOUT_MS,60000);
+  for (const LLM_URL of ['http://example.invalid','https://user:pass@example.invalid','bad'])
+    assert.throws(()=>readConfig({...env,LLM_URL}),/LLM_URL/);
+  assert.throws(()=>readConfig({...env,LLM_API_KEY:undefined}),/LLM_API_KEY/);
+  assert.equal(vertexClient(readConfig({...env,NODE_ENV:'test',LLM_DRY_RUN:'true'}),noop),undefined);
+  const {ctx} = await fixture({message:'Ошибка 😀',authorization:marker});
+  const prepared = preparePayload(ctx,8192,noop,[marker]);
+  assert.ok(prepared.ok);
+  const calls:unknown[] = [];
+  const logs:unknown[] = [];
+  const client = vertexClient(config,(...args)=>logs.push(args),async(...args)=>{
+    calls.push(args);
+    throw new Error(marker);
+  });
+  assert.ok(client);
+  assert.deepEqual(await client(prepared.body),{ok:false,reason:'unavailable'});
+  assert.deepEqual(calls,[['vertex',new URL(env.LLM_URL),{Authorization:marker,'Content-Type':'application/json'},prepared.body]]);
+  assert.match(JSON.stringify(decode(prepared.body)),/Ошибка 😀/);
+  assert.ok(!JSON.stringify(logs).includes(marker));
+});
+
+test('Vertex failures preserve evidence and explain degraded analysis without retry',async()=>{
+  const {vertexClient} = await import('../src/llm/vertex.js');
+  const {Failure} = await import('../src/acquisition/transport.js');
+  const config = readConfig({SERVER_API_KEY:randomUUID(), LLM_URL:'https://synthetic.invalid',LLM_API_KEY:marker});
+  const {analysis,ctx} = await fixture({});
+  const payload = preparePayload(ctx,8192,noop,[marker]);
+  assert.ok(payload.ok);
+  for (const [failure,reason,explanation] of [
+    [new Failure('ABORT_ERR'),'timeout',/timed out/],
+    [new Failure('Response byte limit',200),'response_too_large',/size limit/],
+    [new Failure('Upstream HTTP 503',503),'upstream_error',/returned an error/],
+    [new Failure('Invalid response metadata',200),'invalid_response',/invalid report/]
+  ] as const) {
+    let attempts = 0;
+    const client = vertexClient(config,noop,async()=>{attempts++; throw failure;});
+    assert.ok(client);
+    const result = await client(payload.body);
+    assert.equal(attempts,1);
+    assert.ok(!result.ok);
+    assert.equal(result.reason,reason);
+    const fallback = localReport(analysis,result.reason);
+    assert.match(fallback.report,explanation);
+    assert.deepEqual(fallback.evidence,analysis.evidence);
+    assert.equal(fallback.llm.status,reason);
+  }
+});

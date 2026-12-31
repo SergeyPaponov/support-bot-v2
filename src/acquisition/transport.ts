@@ -17,20 +17,21 @@ export class Failure extends Error {
   }
 }
 
-export function transport(settings: Record<Source, Limits>, log: Logger,
-                          synthetic = false, observe?: (source: Source, ms: number, failed: boolean) => void): Send {
-  for (const option of Object.values(settings)) {
+export function transport<S extends Source | 'vertex'>(settings: Record<S, Limits>, log: Logger,
+                          synthetic = false, observe?: (source: S, ms: number, failed: boolean) => void) {
+  const options: Limits[] = Object.values(settings);
+  for (const option of options) {
     if (option.debugInsecure && (!synthetic || process.env.NODE_ENV !== 'test'))
       throw new Error('Insecure TLS requires an isolated synthetic test');
   }
-  return async (source, url, headers, body) => {
+  return async (source:S, url:URL, headers:Record<string,string>, body?:string) => {
     const { timeoutMs, bytes, debugInsecure } = settings[source];
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
     if (url.protocol !== 'https:' || url.username || url.password || (debugInsecure && !local))
       throw new Error('Unsafe transport destination');
     const start = performance.now();
     const method = body === undefined ? 'GET' : 'POST';
-    const info = {source, method, url: url.origin + url.pathname};
+    const info = {source, method, url: source === 'vertex' ? url.origin : url.origin + url.pathname};
     log('http.request', 'Sending request', info);
     const agent = new Agent({rejectUnauthorized: !debugInsecure, proxyEnv: local ? undefined : process.env});
     let failed = true;
@@ -47,6 +48,12 @@ export function transport(settings: Record<Source, Limits>, log: Logger,
             res.destroy();
             return;
           }
+          if (source === 'vertex' && (status !== 200 ||
+              res.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json')) {
+            reject(new Failure('Invalid response metadata', status));
+            res.destroy();
+            return;
+          }
           let size = 0;
           res.on('data', (chunk: Buffer) => {
             if (size + chunk.length > bytes) {
@@ -58,7 +65,12 @@ export function transport(settings: Record<Source, Limits>, log: Logger,
             size += chunk.length;
             chunks.push(chunk);
           });
-          res.on('end', () => resolve(Buffer.concat(chunks).toString()));
+          res.on('end', () => {
+            const data = Buffer.concat(chunks);
+            try {
+              resolve(source === 'vertex' ? new TextDecoder('utf-8',{fatal:true}).decode(data) : data.toString());
+            } catch { reject(new Failure('Invalid response encoding', status)); }
+          });
         });
         req.on('error', reject);
         req.end(body);

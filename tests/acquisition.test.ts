@@ -221,3 +221,64 @@ test('WP4 dry run preserves REST fallback on both success and boundary rejection
       assert.ok(!JSON.stringify([data,lines]).includes(value));
   }
 });
+
+test('WP5 REST preserves Vertex content and local findings across failures',async t=>{
+  const key=randomUUID(), secret=randomUUID();
+  const report='  ## Analysis 😃\r\nAPI Connect rejected the request [S1].\n  ';
+  const logs:string[]=[];
+  let attempts=0;
+  const cases = [
+    [JSON.stringify({success:true,response:report,message:'ok'}),'success'],
+    ['{"success":false,"response":"ignore"}','invalid_response'],
+    ['{"success":true,"response":"  "}','invalid_response'],
+    ['{"success":true,"response":1}','invalid_response'],
+    ['{','invalid_response'],
+    [new Failure('ABORT_ERR'),'timeout'],
+    [new Failure('Response byte limit',200),'response_too_large'],
+    [new Failure('HTTP 503',503),'upstream_error']
+  ] as const;
+  const config=readConfig({SERVER_API_KEY:key,LLM_URL:'https://vertex.invalid/test',LLM_API_KEY:secret});
+  const {app}=createApp(config,(...args)=>logs.push(JSON.stringify(args)),c,async(source,url)=>{
+    if (source==='splunk') return line({...row,_raw:'synthetic'});
+    if (source==='token') return grant;
+    return url.pathname.endsWith('document') ? spec : list;
+  },async()=>{
+    const reply=cases[attempts++]![0];
+    if (reply instanceof Failure) throw reply;
+    return reply;
+  });
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>{server.close()});
+  await once(server,'listening');
+  const addr=server.address();
+  assert.ok(addr && typeof addr!=='string');
+  const base='http://127.0.0.1:'+addr.port;
+  const headers={authorization:'Bearer '+key,'content-type':'application/json'};
+  let evidence;
+  for (const [,status] of cases) {
+    const response=await fetch(base+'/api/analyze',{method:'POST',headers,body:'{"transaction_id":"tx"}'});
+    assert.equal(response.status,200);
+    const data=await response.json();
+    assert.equal(data.llm.status,status);
+    if(status==='success'){
+      assert.equal(data.report_mode,'llm');
+      assert.equal(data.report,report);
+      evidence=data.evidence;
+      assert.ok(evidence.length);
+    } else {
+      assert.equal(data.report_mode,'local_fallback');
+      assert.match(data.report,/API Connect status 400/);
+      assert.deepEqual(data.evidence,evidence);
+    }
+  }
+  config.LLM_MAX_REQUEST_BYTES=1;
+  const blocked=await fetch(base+'/api/analyze',{method:'POST',headers,body:'{"transaction_id":"tx"}'});
+  assert.equal((await blocked.json()).llm.status,'request_too_large');
+  assert.equal(attempts,cases.length);
+  const metrics=await (await fetch(base+'/metrics',{headers})).text();
+  assert.match(metrics,/support_bot_llm_fallbacks_total 8/);
+  assert.match(metrics,/support_bot_boundary_rejections_total 1/);
+  assert.match(metrics,/support_bot_llm_outcomes_total\{outcome="success"\} 1/);
+  assert.ok(logs.some(line=>line.includes('llm.response.invalid')));
+  for (const value of [key,secret,'Analysis 😃']) assert.ok(!logs.join('').includes(value));
+});

@@ -87,7 +87,7 @@ OpenSSL для создания временного сертификата loop
 
 При наличии данных POST /api/analyze возвращает HTTP 200.
 Ответ включает request_id, transaction_id, status (complete или partial),
-report_mode=local_fallback, llm.status=disabled, report, evidence и warnings.
+report_mode, llm.status, report, evidence и warnings. Режимы описаны в WP5.
 Ошибки поиска и отсутствие
 транзакции по-прежнему различаются (502 и 404).
 
@@ -137,3 +137,25 @@ text/plain (UTF-8 Base64). LLM_MAX_REQUEST_BYTES ограничивает всё
 сериализации, по умолчанию 4194304 байта. В журнал попадают только результаты
 подготовки, размер, число пропущенных фрагментов или причина отказа.
 Локальная проверка — npm test или bash scripts/check.sh.
+
+## WP5 — Vertex и отчёт REST
+
+Для включения задайте утверждённый HTTPS-адрес коннектора в `LLM_URL`
+и ключ из Secret в `LLM_API_KEY`. Ключ передаётся в Authorization как задан.
+Разрешённые направления задаются конфигурацией развёртывания и сетевой
+политикой egress. Перенаправления не выполняются. Без обеих переменных
+доступен локальный анализ. Если задана только одна, запуск завершится ошибкой.
+Тестовый LLM_DRY_RUN исключает отправку даже при наличии ключа.
+
+Один POST без повторов. По умолчанию `LLM_TIMEOUT_MS=60000` и
+`LLM_MAX_RESPONSE_BYTES=2097152` для всего тела ответа вместе с JSON.
+Коннектор возвращает HTTP 200 application/json в UTF-8 с `success=true`
+и непустой строкой `response`. Дополнительные метаданные игнорируются.
+
+После локального анализа POST /api/analyze возвращает HTTP 200 application/json.
+При `report_mode=llm` и `llm.status=success` поле report содержит исходную
+строку response. Клиент отображает её как недоверенный текст.
+При `report_mode=local_fallback` поле report содержит локальный отчёт,
+а llm.status указывает причину (например, disabled, timeout, invalid_response
+или response_too_large). В обоих режимах status отражает полноту локальных
+данных, evidence и warnings сохраняются.

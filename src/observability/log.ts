@@ -21,6 +21,7 @@ function diagnostic(error: unknown, depth = 0): unknown {
 
 export function createLogger(config: Config, write: (line: string) => void = console.log) {
   function clean(value: string) {
+    if (config.LLM_API_KEY) value = value.replaceAll(config.LLM_API_KEY, '[REDACTED]');
     return value.replaceAll(config.SERVER_API_KEY, '[REDACTED]')
       .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1')
       .replace(/\b(?:Bearer|Basic|Splunk)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '[REDACTED]')

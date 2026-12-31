@@ -154,7 +154,8 @@ const evidence = z.object({
 }).strict();
 
 export function preparePayload(ctx:LlmContext, maxBytes:number, log:Logger,
-                               knownSecrets:readonly string[] = [], classifiedFields:readonly string[] = []):Preparation {
+                               knownSecrets:readonly string[] = [], classifiedFields:readonly string[] = [],
+                               responseBytes = 2097152):Preparation {
   const start = performance.now();
   function reject(reason:'unsafe_content'|'request_too_large'):Preparation {
     log('outbound.boundary.rejected','Local report retained',{reason,duration_ms:performance.now()-start},'WARN');
@@ -163,11 +164,13 @@ export function preparePayload(ctx:LlmContext, maxBytes:number, log:Logger,
   try {
     const {attachment,omissions} = prepareEvidence(ctx,knownSecrets,classifiedFields);
     const data = Buffer.from(attachment,'utf8').toString('base64');
-    const body = JSON.stringify({text:ctx.instructions,files:[{mimeType:'text/plain',data}]});
+    const limit = responseBytes === 2097152 ? '2 MiB' : responseBytes + ' bytes';
+    const prompt = (text:string) => text.replace('2 MiB',limit);
+    const body = JSON.stringify({text:prompt(ctx.instructions),files:[{mimeType:'text/plain',data}]});
     const bytes = Buffer.byteLength(body);
     if (!Number.isSafeInteger(maxBytes) || bytes > maxBytes) return reject('request_too_large');
     const wire = z.object({
-      text:z.literal(instructions),
+      text:z.literal(prompt(instructions)),
       files:z.tuple([z.object({mimeType:z.literal('text/plain'),data:z.literal(data)}).strict()])
     }).strict().parse(JSON.parse(body));
     const decoded = Buffer.from(wire.files[0].data,'base64').toString('utf8');
