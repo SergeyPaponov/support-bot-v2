@@ -41,7 +41,7 @@ const { SaxesParser } = createRequire(import.meta.url)('saxes') as {SaxesParser:
 type Element = {tag:string; attributes:Record<string,string>; content:unknown[]};
 
 // Represent XML as ordered data. No DTD, entity fetching or execution.
-function parseXml(text:string, sensitive:(key:string)=>boolean) {
+function parseXml(text:string, sensitive:(key:string)=>boolean, mask:(key:string,value:unknown)=>unknown) {
   const parser = new SaxesParser();
   const stack: Element[] = [];
   let root: Element | undefined;
@@ -60,7 +60,7 @@ function parseXml(text:string, sensitive:(key:string)=>boolean) {
     const node = stack.pop()!;
     if (sensitive(node.tag)) {
       node.attributes = {};
-      node.content = [removed];
+      node.content = node.content.map(value => mask(node.tag,value));
     }
     stack.at(-1)?.content.push(node);
   });
@@ -68,9 +68,23 @@ function parseXml(text:string, sensitive:(key:string)=>boolean) {
   return root;
 }
 
+export function middleMask(text:string):string {
+  const chars = Array.from(text);
+  const edge = Math.min(Math.round(chars.length / 6), Math.max(0, Math.floor((chars.length-1)/2)));
+  return chars.map((char,i) => i < edge || i >= chars.length-edge ? char : '*').join('');
+}
+
 function prepareEvidence(ctx:LlmContext, secrets:readonly string[], fields:readonly string[]) {
   const classified = new Set(fields.map(normalizeKey));
   const sensitive = (key:string) => credential.test(normalizeKey(key)) || classified.has(normalizeKey(key));
+  function mask(key:string,value:unknown):unknown {
+    if (credential.test(normalizeKey(key))) return removed;
+    if (Array.isArray(value)) return value.map(item=>mask(key,item));
+    if (value == null) return value;
+    if (typeof value !== 'string' && typeof value !== 'number') return removed;
+    const text = String(value);
+    return protectText(text,secrets) === text ? middleMask(text) : removed;
+  }
   let omissions = 0;
   function gap() { omissions++; return omitted; }
   function visit(value:unknown, schema = false, properties = false):unknown {
@@ -83,7 +97,7 @@ function prepareEvidence(ctx:LlmContext, secrets:readonly string[], fields:reado
         try { return visit(JSON.parse(text)); } catch { return gap(); }
       }
       if (!schema && text.startsWith('<')) {
-        try { return visit(parseXml(text,sensitive)); } catch { return gap(); }
+        try { return visit(parseXml(text,sensitive,mask)); } catch { return gap(); }
       }
       if (/[\u0000-\u0008\u000e-\u001f]/.test(text)) return gap();
       return protectText(value,secrets);
@@ -97,12 +111,15 @@ function prepareEvidence(ctx:LlmContext, secrets:readonly string[], fields:reado
       const name = protectText(key,secrets);
       if (Object.hasOwn(copy,name)) { gap(); continue; }
       const example = schema && ['example','examples','default','enum'].includes(key) && !properties;
-      if ((!properties && sensitive(key)) || (headerPair && key === 'value') ||
-          (protectedParameter && ['example','examples','default','enum'].includes(key))) copy[name] = removed;
-      else if (properties && sensitive(key) && object(child)) {
-        copy[name] = {type:visit(child.type,true)};
-      } else if (protectedParameter && key === 'schema' && object(child)) {
-        copy[name] = {type:visit(child.type,true)};
+      if (!properties && sensitive(key)) copy[name] = mask(key,child);
+      else if ((headerPair && key === 'value') || (protectedParameter && example))
+        copy[name] = mask(String(value.name),child);
+      else if ((properties && sensitive(key) || protectedParameter && key === 'schema') && object(child)) {
+        const field = properties ? key : String(value.name);
+        const annotated = {...child};
+        for (const sample of ['example','examples','default','enum'])
+          if (Object.hasOwn(annotated,sample)) annotated[sample] = mask(field,annotated[sample]);
+        copy[name] = visit(annotated,true);
       } else copy[name] = visit(child,schema && !example,schema && key === 'properties');
     }
     return copy;
@@ -115,7 +132,7 @@ function prepareEvidence(ctx:LlmContext, secrets:readonly string[], fields:reado
   const {specification,...contract} = ctx.contract;
   const attachment = JSON.stringify({
     observations, coverage:ctx.coverage, conflicts:visit(ctx.conflicts), warnings:visit(ctx.warnings),
-    contract:{...contract,reason:visit(contract.reason),specification:visit(specification,true)}, omissions
+    contract:{...contract,violations:visit(contract.violations),reason:visit(contract.reason),specification:visit(specification,true)}, omissions
   });
   return {attachment,omissions};
 }
@@ -131,6 +148,7 @@ const evidence = z.object({
   warnings:z.array(z.string()),conflicts:z.array(z.string()),omissions:z.number().int().nonnegative(),
   contract:z.object({
     status:z.enum(['VALID','INVALID','INSUFFICIENT_INFORMATION','NOT_APPLICABLE']),
+    violations:z.array(z.object({keyword:z.string(),instancePath:z.string(),schemaPath:z.string()}).strict()),
     evidence:z.array(z.union([ref,z.literal('M1')])),reason:z.string(),specification:z.unknown()
   }).strict()
 }).strict();

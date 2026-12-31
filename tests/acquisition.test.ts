@@ -10,13 +10,7 @@ import { createApp } from '../src/api/app.js';
 import { readConfig } from '../src/config.js';
 import { once } from 'node:events';
 
-const env = {
-  SPLUNK_EXPORT_URL:'https://search.invalid/export', SPLUNK_INDICES:'apic,ace', SPLUNK_TOKEN:randomUUID(),
-  APIC_PLATFORM_URL:'https://api.invalid', APIC_ORG:'org', APIC_CATALOG:'catalog', APIC_ANALYTICS_SERVICE:'svc',
-  APIC_TOKEN_USERNAME:'synthetic', APIC_TOKEN_PASSWORD:randomUUID(), APIC_TOKEN_CLIENT_ID:'test',
-  APIC_TOKEN_CLIENT_SECRET:randomUUID(), APIC_TOKEN_REALM:'test',
-  APIC_SPEC_URL_TEMPLATE:'https://api.invalid/{org}/{catalog}/apis/{apiId}/document'
-};
+import { env } from './sources.js';
 const c = settings(env);
 const log = () => {};
 const line = (result:unknown) => JSON.stringify({result})+'\n';

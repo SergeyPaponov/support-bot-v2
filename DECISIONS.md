@@ -38,3 +38,9 @@ No unresolved item is permission to change scope. Owner approval is required for
 - Preserve relevant diagnostic messages, field names, values, bodies, local findings and selected contract details under R-10, R-13 and R-17. Replacing evidence with a fixed vocabulary discarded information necessary for diagnosis.
 - Apply credential protection inside the single outbound boundary. The owner will specify additional classified fields separately. No default banking field list has been approved.
 - Ask the owner before adding restrictions beyond the documented requirements. A proposed restriction must not silently become project policy.
+
+## 2026-12-31 — Owner corrections before WP5
+
+- Always initialize acquisition. Fail startup on missing source settings so a healthy process cannot silently serve the former disabled route.
+- Validate original request bodies with Ajv and dialect-specific adaptation. Keep confirmed violations when independent checks are inconclusive. External references remain offline.
+- Apply length-preserving middle masking only at the outbound boundary to fields configured in LLM_MASK_FIELDS. The owner selected an empty default. Keep credential removal unconditional.

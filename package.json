@@ -15,6 +15,9 @@
     "dev": "node --watch --import tsx src/main.ts"
   },
   "dependencies": {
+    "ajv": "8.21.0",
+    "ajv-draft-04": "1.0.0",
+    "ajv-formats": "3.0.1",
     "express": "5.3.0",
     "saxes": "6.0.0",
     "yaml": "2.9.1",

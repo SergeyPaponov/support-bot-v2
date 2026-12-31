@@ -22,8 +22,8 @@ function fail(res: Response, status: number, code: string, message: string) {
 export function createApp(config: Config, log: Logger, sources?: Settings, send?: Send) {
   const app = express();
   const metrics = new Metrics();
-  const options = sources ?? (config.ACQUISITION_ENABLED === 'true' ? settings(process.env) : undefined);
-  const acquire = options && createAcquisition(options, log, send ?? transport(options.clients, log, false,
+  const options = sources ?? settings(process.env);
+  const acquire = createAcquisition(options, log, send ?? transport(options.clients, log, false,
     (source, ms, failed) => metrics.observeSource(source, ms, failed)));
   const expected = digest('Bearer ' + config.SERVER_API_KEY);
   let ready = false;
@@ -74,46 +74,42 @@ export function createApp(config: Config, log: Logger, sources?: Settings, send?
     ctx.transaction_id = parsed.data.transaction_id;
     log('validation.success', 'Request validated',
       config.LOG_BODY_MODE === 'validated' ? { body: parsed.data } : {});
-    if (acquire) {
-      const result = await acquire(parsed.data.transaction_id);
-      log('acquisition.end', 'Acquisition finished', {
-        outcome: result.outcome, coverage: result.coverage, duration_ms: performance.now() - ctx.start
-      });
-      if (result.outcome === 'not_found')
-        return fail(res, 404, 'TRANSACTION_NOT_FOUND', 'No transaction evidence was found.');
-      if (result.outcome === 'unavailable')
-        return fail(res, 502, 'ACQUISITION_FAILED', 'The transaction search could not be completed.');
-      const started = performance.now();
-      log('analysis.start', 'Analyzing local evidence');
-      const analysis = analyzeTransaction(result);
-      log('analysis.chain', 'Evaluated observations', {
-        observations: analysis.chain.length, failures: analysis.failures.length,
-        conflicts: analysis.conflicts, gaps: analysis.warnings.length
-      });
-      log('contract.result', 'Checked request body', {
-        status: analysis.contract.status, reason: analysis.contract.reason
-      });
-      const response = localReport(analysis);
-      if (config.LLM_DRY_RUN === 'true' && options) {
-        // Synthetic WP4 exercise only. No outbound client or request is created.
-        try {
-          const llmContext = buildLlmContext(result, analysis);
-          log('llm.context.prepared', 'Built local context', {count: llmContext.observations.length});
-          preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
-            config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET
-          ]);
-        } catch {
-          log('llm.context.error', 'Local report retained', {reason:'context_preparation_failed'}, 'WARN');
-        }
+    const result = await acquire(parsed.data.transaction_id);
+    log('acquisition.end', 'Acquisition finished', {
+      outcome: result.outcome, coverage: result.coverage, duration_ms: performance.now() - ctx.start
+    });
+    if (result.outcome === 'not_found')
+      return fail(res, 404, 'TRANSACTION_NOT_FOUND', 'No transaction evidence was found.');
+    if (result.outcome === 'unavailable')
+      return fail(res, 502, 'ACQUISITION_FAILED', 'The transaction search could not be completed.');
+    const started = performance.now();
+    log('analysis.start', 'Analyzing local evidence');
+    const analysis = await analyzeTransaction(result);
+    log('analysis.chain', 'Evaluated observations', {
+      observations: analysis.chain.length, failures: analysis.failures.length,
+      conflicts: analysis.conflicts, gaps: analysis.warnings.length
+    });
+    log('contract.result', 'Checked request body', {
+      status: analysis.contract.status, reason: analysis.contract.reason
+    });
+    const response = localReport(analysis);
+    if (config.LLM_DRY_RUN === 'true') {
+      // Synthetic WP4 exercise only. No outbound client or request is created.
+      try {
+        const llmContext = buildLlmContext(result, analysis);
+        log('llm.context.prepared', 'Built local context', {count: llmContext.observations.length});
+        preparePayload(llmContext, config.LLM_MAX_REQUEST_BYTES, log, [
+          config.SERVER_API_KEY, options.SPLUNK_TOKEN, options.APIC_TOKEN_PASSWORD, options.APIC_TOKEN_CLIENT_SECRET
+        ], config.LLM_MASK_FIELDS);
+      } catch {
+        log('llm.context.error', 'Local report retained', {reason:'context_preparation_failed'}, 'WARN');
       }
-      log('analysis.end', 'Local report generated', {
-        duration_ms: performance.now() - started, outcome: response.status, mode: response.report_mode,
-        fallback_reason: response.llm.status
-      });
-      res.json({request_id: ctx.request_id, transaction_id: ctx.transaction_id, ...response});
-      return;
     }
-    fail(res, 501, 'ANALYSIS_NOT_IMPLEMENTED', 'Transaction acquisition is disabled.');
+    log('analysis.end', 'Local report generated', {
+      duration_ms: performance.now() - started, outcome: response.status, mode: response.report_mode,
+      fallback_reason: response.llm.status
+    });
+    res.json({request_id: ctx.request_id, transaction_id: ctx.transaction_id, ...response});
   });
 
   app.use((_, res) => fail(res, 404, 'ROUTE_NOT_FOUND', 'Route not found.'));

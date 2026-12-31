@@ -1,3 +1,5 @@
+import { env } from './sources.js';
+import { settings } from '../src/acquisition/config.js';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +15,10 @@ const config = readConfig({ SERVER_API_KEY: key, NODE_ENV: 'test' });
 async function fixture(t: TestContext, capture = false) {
   const lines: string[] = [];
   const log = createLogger(config, line => lines.push(line));
-  const { app, setReady } = createApp({ ...config, LOG_BODY_MODE: capture ? 'validated' : 'none' }, log);
+  const { app, setReady } = createApp({ ...config, LOG_BODY_MODE: capture ? 'validated' : 'none' }, log, settings(env), async source => {
+    if (source === 'splunk') return JSON.stringify({result:{status:400}});
+    throw new Error('Synthetic optional source unavailable');
+  });
   const server = app.listen(0, '127.0.0.1');
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   await once(server, 'listening');
@@ -74,20 +79,23 @@ test('concurrent requests keep distinct IDs, timings and bounded metric labels',
   const ids = ['tx-1', 'tx-2', 'tx-1', 'tx-3'];
   const requests = await Promise.all(ids.map(async transaction_id => {
     const res = await f.post(JSON.stringify({ transaction_id }));
-    assert.equal(res.status, 501);
+    assert.equal(res.status, 200);
     const data = await res.json();
-    assert.equal(data.error.code, 'ANALYSIS_NOT_IMPLEMENTED');
+    assert.equal(data.report_mode, 'local_fallback');
     assert.equal(data.request_id, res.headers.get('x-request-id'));
     return data.request_id;
   }));
   assert.equal(new Set(requests).size, ids.length);
   const metrics = await (await f.get('/metrics?token=' + key, true)).text();
-  assert.match(metrics, /route="\/api\/analyze",status="501"} 4/);
+  assert.match(metrics, /route="\/api\/analyze",status="200"} 4/);
   assert.doesNotMatch(metrics, /tx-|request_id|transaction_id/);
   assert.ok(!f.lines.join('').includes(key));
   const records = f.lines.map(l => JSON.parse(l));
   requests.forEach((id, i) => {
-    const logs = records.filter(r => r.request_id === id);
+    const all = records.filter(r => r.request_id === id);
+    assert.ok(all.some(r => r.event === 'acquisition.end'));
+    assert.ok(all.slice(1).every(r => r.transaction_id === ids[i]));
+    const logs = all.filter(r => ['http.request','validation.success','http.response'].includes(r.event));
     assert.deepEqual(logs.map(r => r.event), ['http.request', 'validation.success', 'http.response']);
     assert.equal(logs[1].body, undefined);
     assert.equal(logs[1].transaction_id, ids[i]);

@@ -31,7 +31,7 @@ function observation(event: Evidence) {
   return {id,stage:stage(event),code,failure,time};
 }
 
-export function analyzeTransaction(result: Acquisition) {
+export async function analyzeTransaction(result: Acquisition) {
   const gaps = new Set(result.warnings);
   const chain = result.events.map(observation);
   if (chain.every(step => Number.isFinite(step.time))) chain.sort((a,b) => a.time-b.time);
@@ -56,8 +56,9 @@ export function analyzeTransaction(result: Acquisition) {
     ? {status:'INSUFFICIENT_INFORMATION',reason:'No unique API identity and document were confirmed.'}
     : conflicts.length || candidates.length !== 1 || !event
       ? {status:'INSUFFICIENT_INFORMATION',reason:'A unique correlated request could not be established.'}
-      : {...checkRequest(event,result.spec,result.api.version),evidence:[event.id,'M1']};
+      : {...await checkRequest(event,result.spec,result.api.version),evidence:[event.id,'M1']};
   if (contract.status === 'INSUFFICIENT_INFORMATION') gaps.add(contract.reason);
+  if ('partial' in contract && contract.partial) gaps.add('Some schema constraints could not be evaluated.');
   const failures = chain.filter(step => step.failure);
   const evidence = result.events.map(e => ({id:e.id,source:e.id.startsWith('S')?'splunk':'analytics'}));
   if (result.spec) evidence.push({id:'M1',source:'management'});
@@ -66,7 +67,7 @@ export function analyzeTransaction(result: Acquisition) {
 
 // Render only controlled diagnostic text, evidence IDs and status codes.
 // Original payloads and selected OpenAPI objects stay inside trusted analysis.
-export function localReport(analysis: ReturnType<typeof analyzeTransaction>) {
+export function localReport(analysis: Awaited<ReturnType<typeof analyzeTransaction>>) {
   const {chain,failures,contract,evidence,warnings} = analysis;
   const observed = new Map<string,string[]>();
   for (const step of chain) {

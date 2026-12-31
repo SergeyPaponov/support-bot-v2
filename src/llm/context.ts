@@ -3,7 +3,7 @@ import { object } from '../acquisition/events.js';
 import type { analyzeTransaction } from '../analysis/index.js';
 
 type Acquisition = Awaited<ReturnType<ReturnType<typeof createAcquisition>>>;
-type Analysis = ReturnType<typeof analyzeTransaction>;
+type Analysis = Awaited<ReturnType<typeof analyzeTransaction>>;
 
 export const instructions = [
   'Write a concise English diagnostic report based on the local findings.',
@@ -69,6 +69,7 @@ export function buildLlmContext(input: Acquisition, analysis: Analysis) {
     contract: {
       status: contract.status,
       reason: contract.reason,
+      violations: 'violations' in contract ? contract.violations : [],
       evidence: 'evidence' in contract ? contract.evidence : [],
       specification: selectedSpec(input.spec,operation,schema)
     }
