@@ -25,3 +25,10 @@ Recorded owner-approved decisions from review blocks 1–4, consolidated (no leg
 - Choose exact observability implementation and test runner, no invented project dependencies.
 
 No unresolved item is permission to change scope. Owner approval is required for material changes; record new decisions with date, rationale and impact. No runtime governance gates merely to enforce development process.
+
+## 2026-12-31 — Owner review of V1 reuse
+
+- V2 governs architecture, functionality, security and acceptance. Use SergeyPaponov/support-bot commit `5b7150bef0d31a33d1882268ce6a13b87c73179e` solely for reproducible source and test comparisons. Resolve conflicts with legacy code and tests in favor of V2.
+- R-09 (WP2). Adapt the shared token manager from V1 `src/apic-auth.ts` to reuse its cache and single-flight refresh logic. Verify password grant, expiry, short TTL, concurrent refresh and a single retry after 401 for both Analytics and Management.
+- R-06 (WP2). Remove the legacy SPL head limit to avoid losing relevant events. Use supported pagination and completion signals. Bound time, memory and bytes, preserve usable evidence, distinguish unavailable from incomplete results and report confirmed gaps. A count mismatch alone must not abort analysis.
+- R-18 (WP5). Enforce the configured limit on the entire Vertex HTTP response body at the transport layer, including the JSON envelope. Default to 2,097,152 bytes and 60,000 ms with no retry. Omit V1's extra allowance for JSON escaping so the transport bound remains effective.
