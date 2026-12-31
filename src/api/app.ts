@@ -1,3 +1,4 @@
+import { analyzeTransaction, localReport } from '../analysis/index.js';
 import { createAcquisition } from '../acquisition/index.js';
 import { settings, type Settings } from '../acquisition/config.js';
 import { transport, type Send } from '../acquisition/transport.js';
@@ -80,8 +81,25 @@ export function createApp(config: Config, log: Logger, sources?: Settings, send?
         return fail(res, 404, 'TRANSACTION_NOT_FOUND', 'No transaction evidence was found.');
       if (result.outcome === 'unavailable')
         return fail(res, 502, 'ACQUISITION_FAILED', 'The transaction search could not be completed.');
+      const started = performance.now();
+      log('analysis.start', 'Analyzing local evidence');
+      const analysis = analyzeTransaction(result);
+      log('analysis.chain', 'Evaluated observations', {
+        observations: analysis.chain.length, failures: analysis.failures.length,
+        conflicts: analysis.conflicts, gaps: analysis.warnings.length
+      });
+      log('contract.result', 'Checked request body', {
+        status: analysis.contract.status, reason: analysis.contract.reason
+      });
+      const response = localReport(analysis);
+      log('analysis.end', 'Local report generated', {
+        duration_ms: performance.now() - started, outcome: response.status, mode: response.report_mode,
+        fallback_reason: response.llm.status
+      });
+      res.json({request_id: ctx.request_id, transaction_id: ctx.transaction_id, ...response});
+      return;
     }
-    fail(res, 501, 'ANALYSIS_NOT_IMPLEMENTED', 'Transaction analysis is not implemented yet.');
+    fail(res, 501, 'ANALYSIS_NOT_IMPLEMENTED', 'Transaction acquisition is disabled.');
   });
 
   app.use((_, res) => fail(res, 404, 'ROUTE_NOT_FOUND', 'Route not found.'));

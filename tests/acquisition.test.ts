@@ -144,13 +144,21 @@ test('REST distinguishes absence, operational failure and found evidence without
   await once(server,'listening');
   const address=server.address();
   assert.ok(address && typeof address!=='string');
-  for(const status of [404,502,501]){
+  for(const status of [404,502,200]){
     const response: Response = await fetch('http://127.0.0.1:'+address.port+'/api/analyze',{
       method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
       body:JSON.stringify({transaction_id:'tx'})
     });
     assert.equal(response.status,status);
-    assert.doesNotMatch(await response.text(),/PRIVATE/);
+    const payload = await response.json();
+    assert.doesNotMatch(JSON.stringify(payload),/PRIVATE/);
+    if (status === 200) {
+      assert.equal(payload.report_mode,'local_fallback');
+      assert.equal(payload.llm.status,'disabled');
+      assert.equal(payload.request_id,response.headers.get('x-request-id'));
+      assert.match(payload.report,/Local analysis/);
+      assert.deepEqual(payload.evidence,[{id:'S1',source:'splunk'}]);
+    }
     mode++;
   }
 });
